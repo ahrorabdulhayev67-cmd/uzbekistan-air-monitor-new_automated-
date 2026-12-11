@@ -208,7 +208,8 @@ def build_pdf(D, days, end_date):
         for pol in ["pm25", "pm10"]:
             d = D[D.pollutant == pol]
             if d.empty: continue
-            g = add_skill(summarize(d, ["model"]), ["model"]).reindex(models)
+            g = add_skill(summarize(d, ["model"]), ["model"]).reindex([m for m in models if m in set(d.model)])
+            g = g[g.n.notna()]                     # shu modda bo'yicha juftligi yo'q modellar jadvalga kirmaydi
             fig.text(0.07, y, f"{LABEL[pol]} — barcha stansiyalar, h1–h24", fontsize=12, weight="bold"); y -= 0.012
             cell = [[MNAME[m], f"{int(r.n):,}".replace(",", " "), f"{r.MAE:.1f}", f"{r.bias:+.1f}", f"{r.RMSE:.1f}",
                      "—" if m == "persistence" else f"{r.qamrov:.2f}", "—" if pd.isna(r.oqlanish) else f"{r.oqlanish:.0f}%",
