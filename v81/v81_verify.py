@@ -10,7 +10,7 @@ Prognoz oqlanishi: |ln((prognoz+1)/(kuzatuv+1))| ≤ 0.674·σ_lnΔ (ehtimoliy x
   σ_Δ — konsentratsiyaning h soatdagi o'zgarishining standart chetlanishi, mavsum bo'yicha (107-stansiya tarixidan, oqlanish_delta.json).
 Yig'indilar (n, sum_ae, sum_err, sum_se, n_in80, n_ok) saqlanadi — istalgan davr/stansiya bo'yicha qayta yig'ish uchun.
 """
-import os, io, json, logging
+import os, io, json, time, logging
 from datetime import datetime, timezone, timedelta
 import numpy as np, pandas as pd
 from supabase import create_client
@@ -24,6 +24,8 @@ OBS_TS_OFFSET = pd.Timedelta(hours=5)            # kollektor Toshkent vaqtini "+
 DAYS = int(os.environ.get("VERIFY_DAYS", "3"))   # har safar qayta hisoblanadigan kunlar (mahalliy sana)
 BUCKET = "reports"
 GRP_EDGES, GRP_NAMES = [0, 3, 6, 12, 24], ["h1-3", "h4-6", "h7-12", "h13-24"]
+MAX_LEAD = GRP_EDGES[-1]                         # prognozning eng uzun muddati, soat (lead_h = 1..24)
+RUN_STEP = pd.Timedelta(hours=6)                 # forecasts_v81 run_time bo'yicha o'qish oynasi
 STATIONS = {107: "O'zgidromet", 108: "Chilonzor", 733: "Uchtepa", 732: "Tashselmash", 734: "Olmazor",
             730: "Safia", 731: "Green University", 720: "TTZ-4", 729: "Yangi O'zbekiston"}
 MODELS = ["Ensemble", "Ensemble-K", "Ensemble-P", "A-rel", "A-abs", "B", "C", "A2-rel", "B2", "persistence"]
@@ -46,16 +48,42 @@ def client():
     return create_client(env_url.strip(), env_key.strip())
 
 
-def fetch(sb, table, cols, build, order):
+def fetch(sb, table, cols, build, order, page=1000, tries=4):
     rows, s = [], 0
     while True:
-        q = build(sb.table(table).select(cols))
-        for o in order: q = q.order(o)
-        r = q.range(s, s + 999).execute().data
+        for k in range(tries):                       # vaqtinchalik xato (57014 timeout, tarmoq) → qayta urinish
+            try:
+                q = build(sb.table(table).select(cols))
+                for o in order: q = q.order(o)
+                r = q.range(s, s + page - 1).execute().data
+                break
+            except Exception as e:
+                if k == tries - 1: raise
+                log.warning("%s: %s — %d-qayta urinish", table, str(e)[:150], k + 1)
+                time.sleep(5 * 2 ** k)
         rows += r
-        if len(r) < 1000: break
-        s += 1000
+        if len(r) < page: break
+        s += page
     return pd.DataFrame(rows)
+
+
+def fetch_forecasts(sb, t0, now):
+    """forecasts_v81 ni run_time oynalari bo'yicha o'qiydi.
+    Jadval faqat target_time bo'yicha filtrlansa, Postgres (run_time, ...) noyob indeksini eng eski
+    qatordan o'qib chiqadi va statement timeout bo'ladi. target_time = run_time + lead_h, lead_h ≤ MAX_LEAD,
+    demak kerakli prognozlarning hammasi run_time ≥ t0 − MAX_LEAD oralig'ida; natija oldingi bilan bir xil."""
+    cols = "run_time,station_id,model,pollutant,lead_h,target_time,p10,p50,p90"
+    order = ["run_time", "station_id", "model", "pollutant", "lead_h"]
+    parts, a = [], t0 - pd.Timedelta(hours=MAX_LEAD)
+    while a <= now:
+        b = a + RUN_STEP
+        P = fetch(sb, "forecasts_v81", cols,
+                  lambda q, a=a, b=b: (q.gte("run_time", a.isoformat()).lt("run_time", b.isoformat())
+                                        .gte("target_time", t0.isoformat()).lte("target_time", now.isoformat())),
+                  order)
+        if not P.empty: parts.append(P)
+        a = b
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
 
 # ------------------------------------------------------------------ 1) juftlash va yig'ish
@@ -64,9 +92,8 @@ def verify(sb, now):
     t0 = d0 - TZ                                                   # o'sha sananing boshi, haqiqiy UTC
     log.info("Verifikatsiya: mahalliy %s → bugun, nishon vaqti ≥ %s UTC", d0.date(), t0)
 
-    F = fetch(sb, "forecasts_v81", "run_time,station_id,model,pollutant,lead_h,target_time,p10,p50,p90",
-              lambda q: q.gte("target_time", t0.isoformat()).lte("target_time", now.isoformat()),
-              ["run_time", "station_id", "model", "pollutant", "lead_h"])
+    F = fetch_forecasts(sb, t0, now)
+    log.info("Prognoz qatorlari: %d", len(F))
     if F.empty:
         log.warning("Prognoz topilmadi"); return 0
     F["tgt"] = pd.to_datetime(F.target_time, utc=True)
