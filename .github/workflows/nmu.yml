@@ -6,14 +6,21 @@ on:
 jobs:
   nmu:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - run: pip install requests pandas numpy supabase matplotlib geopandas shapely pyogrio scipy
+      - run: sudo apt-get install -y -q fonts-liberation
+      - run: pip install requests pandas numpy supabase matplotlib geopandas shapely pyogrio scipy cartopy imageio-ffmpeg pillow
       - run: python -u v81/nmu_daily.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      - name: Meteorologik sharoitlar (turg'unlik toifalari, hududlar NMSH, oqlanish)
+        if: always()
+        run: python -u v81/turg_daily.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
