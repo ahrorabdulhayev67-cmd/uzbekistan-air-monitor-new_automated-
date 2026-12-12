@@ -1,0 +1,63 @@
+{
+ "tavsif": "P parametri (RD 52.04.306-92, 3.2): P = m/n, m — q > 1,5·q_cp o'lchovlar, n — barcha o'lchovlar. q_cp = shahar silliq me'yori (2021–2025, 3 garmonika) × stansiya/shahar nisbati (2026-07…12).",
+ "manba": "shahar_pm25_2021_2026.parquet (2021–2025), obs_unified 9 stansiya",
+ "garmonik": {
+  "koef": [
+   40.3024,
+   23.22009,
+   -7.13527,
+   6.54306,
+   -6.16901,
+   -1.05638,
+   -2.60575
+  ],
+  "davr_kun": 365.25,
+  "garmonikalar": 3
+ },
+ "mavsumiy": {
+  "bahor": 27.33,
+  "kuz": 49.75,
+  "qish": 59.54,
+  "yoz": 24.36
+ },
+ "nisbat": {
+  "107": 0.9378,
+  "108": 1.0185,
+  "720": 0.911,
+  "729": 1.0082,
+  "730": 1.322,
+  "731": 0.9153,
+  "732": 1.0848,
+  "733": 1.369,
+  "734": 0.9207
+ },
+ "stansiyalar": [
+  107,
+  108,
+  720,
+  729,
+  730,
+  731,
+  732,
+  733,
+  734
+ ],
+ "guruh_chegaralari": {
+  "I": 0.35,
+  "III": 0.2
+ },
+ "oqlanish_15_jadval": {
+  "I_min": 0.3,
+  "II": [
+   0.17,
+   0.38
+  ],
+  "III_max": 0.25
+ },
+ "qoida": {
+  "1": "R1",
+  "2": "R1",
+  "3": "R0"
+ },
+ "yaratildi": "2026-12-12 19:34"
+}

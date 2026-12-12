@@ -8,6 +8,8 @@ Har kuni (nmsh-daily workflow, NMSH dan keyin) keyingi 3 kun uchun:
     1-daraja: k >= 3 va P(>60) >= 0,3, yoki (kechagi PM2.5 > 60 va k >= 2) — Toshkent shahridan tashqari (H-2);
     Toshkent shahri — nmu_daily jadvalidagi bahodan olinadi;
   * 3 ta karta (CMA uslubi), MP4 animatsiya, rasmiy matn → storage maps/turg/; jadval → turg_daily.
+Toshkent shahri: P parametri (RD 52.04.306-92) — kuzatilgan P (9 stansiya, silliq me'yor; p_meyor.json), guruh prognozi
+  (1–2-kun R1, 3-kun R0), oqlanish 15-jadval chegaralari bilan → p_daily.
 O'tgan kunlar tekshiriladi (oqlanish), ikki mezon bilan:
   * REK: III–IV toifa — sutkalik PM2.5 > 60 bo'lsa oqlangan; I–II — <= 60 bo'lsa oqlangan;
   * nisbiy: III–IV — PM2.5 hududning oldingi 30 kunlik medianasidan >= 1,2 marta yuqori bo'lsa oqlangan; I–II — aksincha;
@@ -57,15 +59,16 @@ def turg_kunlik(W):
 
 
 # ---------------------------------------------------------------- kuzatuvlar
-def obs(sb, a, b, step_days=2):
+def obs(sb, a, b, step_days=2, stansiyalar=None):
     """obs_unified, [a, b) — sahifalab; timestamp — Toshkent vaqti "+00:00" bilan."""
     parts, t = [], a
     while t < b:
         t2 = min(t + timedelta(days=step_days), b); i = 0
         while True:
-            r = (sb.table("obs_unified").select("timestamp,station_id,region_id,lat,lon,pm25")
-                   .gte("timestamp", t.strftime("%Y-%m-%dT%H:%M:%S")).lt("timestamp", t2.strftime("%Y-%m-%dT%H:%M:%S"))
-                   .order("timestamp").order("station_id").range(i, i + 999).execute().data)
+            q = (sb.table("obs_unified").select("timestamp,station_id,region_id,lat,lon,pm25")
+                   .gte("timestamp", t.strftime("%Y-%m-%dT%H:%M:%S")).lt("timestamp", t2.strftime("%Y-%m-%dT%H:%M:%S")))
+            if stansiyalar: q = q.in_("station_id", list(stansiyalar))
+            r = q.order("timestamp").order("station_id").range(i, i + 999).execute().data
             parts += r
             if len(r) < 1000: break
             i += 1000
@@ -318,6 +321,71 @@ def rasmiy_matn(T, N, days):
     return sar, p
 
 
+# ---------------------------------------------------------------- P parametri (Toshkent shahri, RD 52.04.306-92)
+PM = json.loads((HERE / "p_meyor.json").read_text(encoding="utf-8"))
+P_ST = [int(s) for s in PM["stansiyalar"]]
+MAVSUM = {12: "qish", 1: "qish", 2: "qish", 3: "bahor", 4: "bahor", 5: "bahor", 6: "yoz", 7: "yoz", 8: "yoz", 9: "kuz", 10: "kuz", 11: "kuz"}
+
+
+def q_silliq(ts):
+    """Shahar silliq me'yori (2021–2025, 3 garmonika), µg/m³."""
+    t = 2 * np.pi * pd.DatetimeIndex(ts).dayofyear.values / PM["garmonik"]["davr_kun"]; k = PM["garmonik"]["koef"]
+    return k[0] + sum(k[2 * j - 1] * np.cos(j * t) + k[2 * j] * np.sin(j * t) for j in (1, 2, 3))
+
+
+def p_kunlik(o):
+    """o: obs (soatlik, stansiyalar) → kunlik P: silliq me'yor (asosiy) va mavsumiy me'yor (rasmiy, solishtirish uchun)."""
+    o = o[o.station_id.isin(P_ST)].drop_duplicates(["station_id", "t"])
+    if o.empty: return pd.DataFrame(columns=["post", "n", "P", "P_rasmiy"])
+    nis = o.station_id.astype(str).map(PM["nisbat"]).astype(float).values
+    o = o.assign(kun=o.t.dt.normalize(), osh=o.pm25.values > 1.5 * q_silliq(o.t) * nis,
+                 osh_r=o.pm25.values > 1.5 * o.t.dt.month.map(MAVSUM).map(PM["mavsumiy"]).astype(float).values * nis)
+    return o.groupby("kun").agg(post=("station_id", "nunique"), n=("pm25", "size"), P=("osh", "mean"), P_rasmiy=("osh_r", "mean"))
+
+
+def p_guruh(p):
+    return None if p is None or not np.isfinite(p) else ("I" if p > PM["guruh_chegaralari"]["I"] else "II" if p > PM["guruh_chegaralari"]["III"] else "III")
+
+
+def p_prognoz(lead, turg, p0):
+    """R1 (1–2-kun): I — turg' >= 60 va P0 > 0,3; II — (turg' >= 60 va P0 > 0,2) yoki P0 > 0,35.
+    R0 (3-kun): I — turg' >= 80; II — turg' >= 60. Tanlov: 2024-09…2026-10 qayta hisob, Bagrov H*, blokli bootstrap (P-10, P-11)."""
+    if turg is None or not np.isfinite(turg): return None, None
+    if PM["qoida"][str(lead)] == "R1":
+        if p0 is None or not np.isfinite(p0): return None, None
+        g = "I" if (turg >= 60 and p0 > 0.3) else "II" if ((turg >= 60 and p0 > 0.2) or p0 > 0.35) else "III"
+        return g, "R1"
+    return ("I" if turg >= 80 else "II" if turg >= 60 else "III"), "R0"
+
+
+def p_oqlandi(g, p):
+    t = PM["oqlanish_15_jadval"]
+    return bool(p >= t["I_min"]) if g == "I" else bool(t["II"][0] <= p <= t["II"][1]) if g == "II" else bool(p <= t["III_max"])
+
+
+def p_tekshir(sb, today, maks_kun=10):
+    rows = (sb.table("p_daily").select("issue_date,target_date,guruh").is_("tekshirildi", "null")
+              .lt("target_date", str(today.date())).order("target_date").limit(200).execute().data)
+    if not rows: return
+    R = pd.DataFrame(rows); tds = sorted(R.target_date.unique())[:maks_kun]
+    o = obs(sb, datetime.fromisoformat(tds[0]), datetime.fromisoformat(tds[-1]) + timedelta(days=1), stansiyalar=P_ST)
+    K = p_kunlik(o) if not o.empty else pd.DataFrame()
+    hozir = datetime.now(ND.TZ).isoformat()
+    for td in tds:
+        kun = pd.Timestamp(td); u = dict(tekshirildi=hozir)
+        if kun in K.index and K.loc[kun, "post"] >= 3 and K.loc[kun, "n"] >= 20:          # RD 52.04.306-92, 3.2
+            k = K.loc[kun]
+            u.update(obs_p=round(float(k.P), 3), obs_p_rasmiy=round(float(k.P_rasmiy), 3), obs_guruh=p_guruh(float(k.P)),
+                     obs_post=int(k.post), obs_n=int(k.n))
+        elif (today - kun).days < 3:
+            continue
+        for r in R[R.target_date == td].itertuples():
+            v = dict(u)
+            if "obs_p" in v and r.guruh: v["ok"] = p_oqlandi(r.guruh, v["obs_p"])
+            sb.table("p_daily").update(v).eq("issue_date", r.issue_date).eq("target_date", td).execute()
+        print(f"P tekshirildi {td}: {u.get('obs_p')}", flush=True)
+
+
 # ---------------------------------------------------------------- oqlanish
 def tekshir(sb, today, maks_kun=10):
     rows = (sb.table("turg_daily").select("issue_date,target_date,region_id,toifa,nmsh_daraja").is_("tekshirildi", "null")
@@ -364,6 +432,9 @@ def main():
 
     # 1) kechagi PM2.5 va hudud nuqtalari (stansiyalar medianasi)
     o = obs(sb, now - timedelta(hours=26), now + timedelta(hours=1)); pm_prev, P = {}, {}
+    Kb = p_kunlik(o[o.t >= today]) if not o.empty else pd.DataFrame()
+    P0 = float(Kb.loc[today, "P"]) if today in Kb.index and Kb.loc[today, "post"] >= 3 and Kb.loc[today, "n"] >= 20 else None
+    print(f"Toshkent P (bugun, {now:%H:%M} gacha): {P0}", flush=True)
     if not o.empty:
         o = o[o.t > now - timedelta(hours=24)]
         hs = hudud_soatlik(o).groupby("region_id").pm25.agg(["mean", "count"])
@@ -398,6 +469,19 @@ def main():
     for r in rows:
         print(f"{r['target_date']} {r['hudud']:16s} turg' {r['turg_pct']}% → {r['toifa']}-toifa, {r.get('nmsh_daraja')}", flush=True)
 
+    # 3b) Toshkent: P guruhi prognozi
+    try:
+        prow = []
+        for r in rows:
+            if r["region_id"] != 1726: continue
+            g, q = p_prognoz(r["lead_days"], r["turg_pct"] if r["turg_pct"] is not None else np.nan, P0)
+            if g: prow.append(dict(issue_date=stamp, target_date=r["target_date"], lead_days=r["lead_days"], turg_pct=r["turg_pct"],
+                                   p0=None if P0 is None else round(P0, 3), guruh=g, qoida=q))
+        if prow: sb.table("p_daily").upsert(prow, on_conflict="issue_date,target_date").execute()
+        print("P prognozi:", [(x["target_date"], x["guruh"]) for x in prow], flush=True)
+    except Exception as e:
+        xato.append(f"P: {e!r}"); print("P xatosi:", repr(e), flush=True)
+
     # 4) kartalar, animatsiya, matn → storage
     stor = sb.storage.from_("maps")
     def put(nm, data, ctype):
@@ -429,6 +513,10 @@ def main():
         tekshir(sb, today)
     except Exception as e:
         xato.append(f"tekshiruv: {e!r}"); print("Tekshiruv xatosi:", repr(e), flush=True)
+    try:
+        p_tekshir(sb, today)
+    except Exception as e:
+        xato.append(f"P tekshiruv: {e!r}"); print("P tekshiruv xatosi:", repr(e), flush=True)
     if xato:
         sys.exit("Xatolar: " + "; ".join(xato))
 

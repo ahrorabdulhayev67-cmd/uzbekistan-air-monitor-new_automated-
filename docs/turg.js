@@ -22,6 +22,12 @@
     #turg-card .tg-matn h3{font:700 15px Inter,sans-serif;margin:0 0 8px}
     #turg-card .tg-matn p{margin:0 0 8px}
     #turg-card .tg-ver{margin-top:14px}
+    #turg-card .tg-p{margin-top:18px}
+    #turg-card .tg-p h3{font:700 15px Inter,sans-serif;margin:0 0 4px}
+    #turg-card .tg-p h4{font:600 13px Inter,sans-serif;margin:14px 0 6px}
+    #turg-card .tg-p td,#turg-card .tg-p th{text-align:center}
+    #turg-card .tg-p th{background:rgba(0,0,0,.04)}
+    #turg-card .tg-p .izoh{font-size:12px;margin-top:8px;line-height:1.5}
     #turg-card .tg-ver h3{font:700 14px Inter,sans-serif;margin:0 0 6px}
     #turg-card table{border-collapse:collapse;width:100%;font-size:13px}
     #turg-card th,#turg-card td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
@@ -44,6 +50,7 @@
     <div class="tg-view" id="tg-view">Yuklanmoqda…</div>
     <div class="tg-dl" id="tg-dl"></div>
     <div class="tg-matn" id="tg-matn"></div>
+    <div class="tg-p" id="tg-p"></div>
     <div class="tg-ver" id="tg-ver"></div>`;
   const anchor = document.getElementById("nmsh-card") || document.getElementById("explain-card");
   if (anchor) anchor.after(card); else (document.querySelector("main") || document.body).appendChild(card);
@@ -108,6 +115,62 @@
         <span class="muted">(${ishonch[k][1]})</span></td>`).join("")}</tr></tbody></table>`;
   }
 
+
+  // ---- Toshkent shahri: P parametri (RD 52.04.306-92) — byulleten jadvallari
+  const HAFTA = ["yakshanba", "dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba"];
+  const sana = (iso) => { const d = new Date(iso + "T00:00:00"); return `${d.getDate()}-${OY[d.getMonth()]} (${HAFTA[d.getDay()]})`; };
+  const DARAJA = { I: "nisbatan yuqori daraja", II: "yuqorilashgan daraja", III: "past daraja" };
+  const toifaNom = (t) => (t < 40 ? "I" : t < 60 ? "II" : t < 80 ? "III" : "IV");
+  const vergul = (x, k = 2) => x.toFixed(k).replace(".", ",");
+  async function qp(params) {
+    const u = new URL(`${C.SUPABASE_URL}/rest/v1/p_daily`);
+    for (const [k, v] of params) u.searchParams.append(k, v);
+    const r = await fetch(u, { headers: { apikey: C.SUPABASE_KEY } });
+    if (!r.ok) throw new Error(`p_daily: ${r.status}`);
+    return r.json();
+  }
+  function bagrov(rows) {                                  // H* = (U - U0) / (1 - U0); U0 = Σ j_k p_k
+    const n = rows.length; if (!n) return null;
+    const U = rows.filter((r) => r.ok).length / n; let U0 = 0;
+    for (const g of ["I", "II", "III"]) U0 += (rows.filter((r) => r.obs_guruh === g).length / n) * (rows.filter((r) => r.guruh === g).length / n);
+    return { n, U, U0, H: U0 < 1 ? (U - U0) / (1 - U0) : null };
+  }
+  async function pBlok() {
+    const box = document.getElementById("tg-p");
+    try {
+      const f = await qp([["select", "issue_date,target_date,lead_days,turg_pct,guruh"], ["order", "issue_date.desc,lead_days.asc"], ["limit", "3"]]);
+      if (!f.length) { box.innerHTML = ""; return; }
+      const iss = f[0].issue_date, cur = f.filter((r) => r.issue_date === iss);
+      let h = `<h3>Toshkent shahrida havo ifloslanishi prognozi (P parametri)</h3>
+        <h4>1-jadval. Keyingi 3 kun uchun prognoz</h4>
+        <table><thead><tr><th>Sana</th><th>Prognoz muddati</th><th>Ifloslanish guruhi</th><th>Ifloslanish darajasi</th>
+        <th>Turg'unlik indeksi, % (toifa)</th><th>Izoh</th></tr></thead><tbody>` +
+        cur.map((r) => `<tr><td>${sana(r.target_date)}</td><td>${r.lead_days}-kun</td><td>${r.guruh}</td><td>${DARAJA[r.guruh]}</td>
+          <td>${r.turg_pct == null ? "-" : `${Math.round(r.turg_pct)} (${toifaNom(r.turg_pct)})`}</td><td>${r.lead_days > 1 ? "ishonch past" : ""}</td></tr>`).join("") +
+        `</tbody></table>`;
+      const v = await qp([["select", "target_date,guruh,obs_p,obs_guruh,ok"], ["lead_days", "eq.1"], ["ok", "not.is.null"],
+                          ["order", "target_date.desc"], ["limit", "10"]]);
+      if (v.length) {
+        h += `<h4>2-jadval. Oldingi prognozlarning oqlanishi (1-kun, oxirgi ${v.length} kun)</h4>
+          <table><thead><tr><th>Sana</th><th>Prognoz guruhi</th><th>Kuzatilgan P</th><th>Kuzatilgan guruh</th><th>Oqlanish</th></tr></thead><tbody>` +
+          v.reverse().map((r) => `<tr><td>${sana(r.target_date)}</td><td>${r.guruh}</td><td>${vergul(r.obs_p)}</td><td>${r.obs_guruh}</td>
+            <td>${r.ok ? "oqlandi" : "oqlanmadi"}</td></tr>`).join("") + `</tbody></table>`;
+        const dan = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), q = [];
+        for (const L of [1, 2, 3]) {
+          const b = bagrov(await qp([["select", "guruh,obs_guruh,ok"], ["lead_days", `eq.${L}`], ["ok", "not.is.null"], ["target_date", `gte.${dan}`], ["limit", "100"]]));
+          if (b) q.push(`${L}-kun: oqlanish ${Math.round(100 * b.U)} %, U0 = ${Math.round(100 * b.U0)} %, H* = ${b.H == null ? "-" : vergul(b.H)} (n = ${b.n})`);
+        }
+        if (q.length) h += `<p class="izoh">Oxirgi 30 kun bo'yicha: ${q.join("; ")}.</p>`;
+      } else {
+        h += `<p class="muted small">Oqlanish: tekshirilgan prognozlar hali yo'q.</p>`;
+      }
+      h += `<p class="muted izoh">Izoh: ifloslanish guruhi P parametri bo'yicha aniqlanadi: P = m/n, m - me'yordan 1,5 marta oshgan o'lchovlar soni,
+        n - barcha o'lchovlar soni (Toshkent shahridagi 9 ta stansiya, soatlik). I guruh - P &gt; 0,35; II guruh - 0,21-0,35; III guruh - P ≤ 0,20
+        (RD 52.04.306-92). Oqlanish - 15-jadval chegaralari, H* - Bagrov mezoni.</p>`;
+      box.innerHTML = h;
+    } catch (e) { console.warn("P", e); box.innerHTML = ""; }
+  }
+
   async function load() {
     try {
       const m = await fetch(`${PUB}/meta.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : null));
@@ -125,6 +188,7 @@
         ? `<p class="tg-old">Prognoz yangilanmagan — ko'rsatilgan baho ${esc(dlab(m.issue_date))} ga tegishli.</p>` : "";
       document.getElementById("tg-matn").innerHTML =
         `<h3>${esc(m.sarlavha)}</h3>${(m.matn || []).map((p) => `<p>${esc(p)}</p>`).join("")}${eski}`;
+      await pBlok();
       await oqlanish();
     } catch (e) {
       console.warn("turg", e); document.getElementById("tg-view").textContent = "Prognozni yuklab bo'lmadi.";
