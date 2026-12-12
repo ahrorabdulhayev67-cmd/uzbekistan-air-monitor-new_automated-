@@ -1,5 +1,5 @@
 /* Toshkent havo sifati — "Noqulay meteorologik sharoitlar (NMSH)" kartasi.
-   Ma'lumot: nmu_daily jadvali (v81/nmu_daily.py har kuni 16:07 da yozadi), rasmlar: storage maps/nmsh/latest/. */
+   Ma'lumot: nmu_daily jadvali (v81/nmu_daily.py har kuni 16:07 da yozadi), rasmlar: storage maps/nmsh/latest/ (meta.json, karta_meta.json). */
 (() => {
   "use strict";
   const C = window.TAQ_CONFIG;
@@ -13,8 +13,8 @@
 
   const st = document.createElement("style");
   st.textContent = `
-    #nmsh-card .nm-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:6px}
-    @media (max-width:760px){#nmsh-card .nm-grid{grid-template-columns:1fr}}
+    #nmsh-card .nm-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:6px}
+    @media (max-width:960px){#nmsh-card .nm-grid{grid-template-columns:1fr}}
     #nmsh-card .nm-day{border:1px solid var(--line);border-radius:12px;padding:12px 14px;border-left:5px solid var(--nmc,#cfd6df)}
     #nmsh-card .nm-h{font:600 12px Inter,sans-serif;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
     #nmsh-card .nm-s{font:700 16px Inter,sans-serif;margin:4px 0 6px}
@@ -23,7 +23,8 @@
     @media (max-width:760px){#nmsh-card .nm-img{grid-template-columns:1fr}}
     #nmsh-card .nm-img a{display:block;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
     #nmsh-card .nm-img img{display:block;width:100%;height:auto}
-    #nmsh-card .nm-ver{margin-top:10px}`;
+    #nmsh-card .nm-ver{margin-top:10px}
+    #nmsh-card .nm-old{color:#b45309;font-size:13px;margin:6px 0 0}`;
   document.head.appendChild(st);
 
   const card = document.createElement("section");
@@ -67,14 +68,21 @@
   async function load() {
     const body = document.getElementById("nm-body");
     try {
-      const rows = await q([["select", "*"], ["order", "issue_date.desc,target_date.asc"], ["limit", "4"]]);
+      const rows = await q([["select", "*"], ["order", "issue_date.desc,target_date.asc"], ["limit", "6"]]);
       if (!rows.length) { body.textContent = "Baho hali tayyor emas."; return; }
       const iss = rows[0].issue_date, cur = rows.filter((r) => r.issue_date === iss);
+      const meta = await fetch(`${PUB}/meta.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const km = await fetch(`${PUB}/karta_meta.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const vaqt = meta && meta.issue_date === iss && meta.yaratildi ? meta.yaratildi.slice(11, 16) : null;
       document.getElementById("nm-sub").textContent =
-        `rus. неблагоприятные метеорологические условия (НМУ) · baho: ${dlab(iss)}, 16:07`;
-      body.innerHTML = `<div class="nm-grid">${cur.map((r) => dayBlock(r, r.lead_days === 1 ? "Ertaga" : "Indinga")).join("")}</div>`;
+        `rus. неблагоприятные метеорологические условия (НМУ) · baho: ${dlab(iss)}${vaqt ? ", " + vaqt : ""}`;
+      const TIT = { 1: "Ertaga", 2: "Indinga", 3: "3-kun" };
+      const eski = km && km.issue_date !== iss
+        ? `<p class="nm-old">Respublika kartasi yangilanmadi — ko'rsatilgan karta ${esc(km.yaratildi)} dagi bahoga tegishli.</p>` : "";
+      body.innerHTML = `<div class="nm-grid">${cur.map((r) => dayBlock(r, TIT[r.lead_days] || `${r.lead_days}-kun`)).join("")}</div>${eski}`;
       for (const nm of ["panel", "karta"]) {
-        const u = `${PUB}/${nm}.png?d=${iss}`;
+        const ver = nm === "karta" && km ? km.issue_date + km.yaratildi : (meta ? meta.yaratildi : iss);
+        const u = `${PUB}/${nm}.png?d=${encodeURIComponent(ver)}`;
         const im = document.getElementById(`nm-${nm}`), an = document.getElementById(`nm-a-${nm}`);
         an.style.display = ""; im.onerror = () => { an.style.display = "none"; }; im.src = u; an.href = u;
       }

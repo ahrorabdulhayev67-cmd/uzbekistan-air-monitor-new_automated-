@@ -6,14 +6,14 @@ on:
 jobs:
   nmu:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
       - run: pip install requests pandas numpy supabase matplotlib geopandas shapely pyogrio scipy
-      - run: python v81/nmu_daily.py
+      - run: python -u v81/nmu_daily.py
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

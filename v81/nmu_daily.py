@@ -6,9 +6,9 @@ Metodika RD 52.04.52-85 asosida moslashtirilgan:
   * REK oshishi ehtimoli: logistik model (nmu_model.json), 2021-2026 shahar PM2.5 qatori bo'yicha o'qitilgan;
   * 1-daraja: >=k kompleks va P(PM2.5 > 60) >= 0.3;  2-daraja: P(PM2.5 > 120) >= 0.4 (2 REK; Toshkentda 3 REK sutkalik deyarli uchramaydi);
   * NMSH xavfi: >=k kompleks, lekin P(PM2.5 > 60) < 0.3 (sharoit noqulay, NMSH e'lon qilinmaydi).
-Har kuni ertangi va indingi kun uchun baho yoziladi; o'tgan kunlar kuzatuv bilan tekshiriladi.
+Har kuni keyingi 3 kun uchun baho yoziladi (lead 3 — 2026-12 dan, tajriba); o'tgan kunlar kuzatuv bilan tekshiriladi.
 """
-import os, json
+import os, sys, json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -23,7 +23,7 @@ KP = MODEL["kompleks"]
 
 
 def weather():
-    prm = dict(latitude=41.31, longitude=69.28, timezone="Asia/Tashkent", past_days=31, forecast_days=3,
+    prm = dict(latitude=41.31, longitude=69.28, timezone="Asia/Tashkent", past_days=31, forecast_days=4,
                wind_speed_unit="ms",
                hourly="wind_speed_10m,boundary_layer_height,temperature_2m,temperature_850hPa,surface_pressure")
     r = requests.get("https://api.open-meteo.com/v1/forecast", params=prm, timeout=60); r.raise_for_status()
@@ -77,14 +77,14 @@ def main():
 
     # 2) ertaga va indinga
     d = weather(); rows = []
-    for lead in (1, 2):
+    for lead in (1, 2, 3):
         day = today + pd.Timedelta(days=lead)
         if day not in d.index or d.loc[day].isna().any(): continue
         r = d.loc[day]
         flags = dict(k_shamol=bool(r.shamol < KP["shamol_lt"]), k_qatlam=bool(r.aral_qatlam < KP["aral_qatlam_lt"]),
                      k_barq=bool(r.barq_tong > KP["barq_gt"]), k_bosim=bool(r.bosim_anom > KP["bosim_anom_gt"]))
         k = sum(int(v) for v in flags.values())
-        doy = day.dayofyear
+        doy = day.day_of_year
         x = dict(shamol=r.shamol, log_aral=np.log(max(r.aral_qatlam, 10)), barq_tong=r.barq_tong, bosim_anom=r.bosim_anom,
                  log_pm_kecha=np.log(pm_prev), oy_sin=np.sin(2 * np.pi * doy / 365.25), oy_cos=np.cos(2 * np.pi * doy / 365.25))
         p1, p2 = prob(x, "rek1"), prob(x, "rek2")
@@ -99,13 +99,6 @@ def main():
         print(f"{r['target_date']} (+{r['lead_days']}): {r['daraja']:30s} komplekslar {r['komplekslar']}/4, "
               f"P(>60)={r['p_rek1']:.0%}, P(>120)={r['p_rek2']:.0%}")
 
-    # 2b) grafika: respublika kartasi va Toshkent paneli → storage maps/nmsh/
-    try:
-        import nmsh_graphics
-        nmsh_graphics.make_all(sb, MODEL, today, now, pm_prev, rows, prob, daraja)
-    except Exception as e:
-        print("Grafika xatosi (jadval yozildi):", repr(e))
-
     # 3) tekshiruv: o'tgan kunlar, kuzatuv hali yozilmagan
     old = (sb.table("nmu_daily").select("issue_date,target_date").is_("obs_pm25", "null")
              .lt("target_date", str(today.date())).limit(200).execute().data)
@@ -115,7 +108,17 @@ def main():
         m = float(s.mean())
         (sb.table("nmu_daily").update({"obs_pm25": round(m, 1), "obs_rek1": m > REK, "obs_rek2": m > 2 * REK})
            .eq("target_date", td).execute())
-        print(f"Tekshirildi {td}: sutkalik PM2.5 = {m:.0f}")
+        print(f"Tekshirildi {td}: sutkalik PM2.5 = {m:.0f}", flush=True)
+
+    # 4) grafika: Toshkent paneli va respublika kartasi → storage maps/nmsh/ (eng oxirida: uzoq davom etadi)
+    karta_ok = False
+    try:
+        import nmsh_graphics
+        karta_ok = nmsh_graphics.make_all(sb, MODEL, today, now, pm_prev, rows, prob, daraja)
+    except Exception as e:
+        print("Grafika xatosi (jadval yozildi):", repr(e), flush=True)
+    if not karta_ok:
+        sys.exit("Karta yangilanmadi — jadval va panel yozildi, lekin respublika kartasi eski qoldi")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,9 @@ HERE = Path(__file__).parent
 URL = "https://api.open-meteo.com/v1/forecast"
 HOURLY = "wind_speed_10m,boundary_layer_height,temperature_2m,temperature_850hPa,surface_pressure"
 STEP, FINE, ELEV_MAX = 0.5, 0.05, 1300
+STEP_P = 1.5                               # bosim anomaliyasi uchun siyrak to'r (sinoptik masshtab)
+GRID_BUDGET_S = 600                        # karta uchun Open-Meteo so'rovlariga ajratilgan vaqt, s
+BATCH, PAUSE = 50, 6                        # bir so'rovdagi nuqtalar soni va so'rovlar orasidagi pauza, s
 VC_PAST, VC_YAXSHI = 1000, 3000            # kunduzgi maksimal ventilatsiya toifalari (Toshkent arxivi, 2021–2026)
 TASH = (41.31, 69.28)
 CITY_ST = [107, 108, 720, 729, 730, 731, 732, 733, 734]
@@ -50,17 +53,19 @@ plt.rcParams.update({"font.family": "DejaVu Sans", "axes.edgecolor": "#c9cdd2", 
                      "xtick.color": MUTED, "ytick.color": MUTED})
 
 
-def fetch(lat, lon, past_days=31, forecast_days=3):
+def fetch(lat, lon, past_days=31, forecast_days=4, hourly=HOURLY, deadline=None):
     prm = dict(latitude=",".join(f"{x:.2f}" for x in lat), longitude=",".join(f"{x:.2f}" for x in lon),
-               timezone="Asia/Tashkent", past_days=past_days, forecast_days=forecast_days, wind_speed_unit="ms", hourly=HOURLY)
+               timezone="Asia/Tashkent", past_days=past_days, forecast_days=forecast_days, wind_speed_unit="ms", hourly=hourly)
     last = None
-    for k in range(6):
+    for k in range(4):
+        if deadline and time.monotonic() > deadline:
+            raise TimeoutError("Open-Meteo: karta uchun ajratilgan vaqt tugadi")
         try:
-            r = requests.get(URL, params=prm, timeout=300)
+            r = requests.get(URL, params=prm, timeout=60)
         except requests.exceptions.RequestException as e:      # timeout / uzilish — kutib qayta urinish
-            last = e; time.sleep(15 * (k + 1)); continue
-        if r.status_code == 429:
-            time.sleep(20 * (k + 1)); continue
+            last = e; print(f"  Open-Meteo: {e!r}, {k + 1}-qayta urinish", flush=True); time.sleep(10 * (k + 1)); continue
+        if r.status_code == 429:                                 # daqiqalik limit
+            last = "429"; print(f"  Open-Meteo: 429 (limit), {k + 1}-qayta urinish", flush=True); time.sleep(30 * (k + 1)); continue
         r.raise_for_status(); js = r.json()
         return js if isinstance(js, list) else [js]
     raise RuntimeError(f"Open-Meteo: javob olinmadi ({last!r})")
@@ -95,23 +100,57 @@ def soft_score(R, KP):
 
 
 # ---------------------------------------------------------------- respublika to'ri
-def grid_assessment(KP, days, uzb):
-    LON = np.round(np.arange(56.0, 73.26, STEP), 2); LAT = np.round(np.arange(37.25, 45.76, STEP), 2)
-    poly = prep(uzb.geometry.iloc[0].buffer(0.6))
+def _points(uzb, step, buf):
+    LON = np.round(np.arange(56.0, 73.26, step), 2); LAT = np.round(np.arange(37.25, 45.76, step), 2)
+    poly = prep(uzb.geometry.iloc[0].buffer(buf))
     G = pd.DataFrame([(la, lo) for la in LAT for lo in LON], columns=["lat", "lon"])
-    G = G[[poly.contains(Point(lo, la)) for la, lo in zip(G.lat, G.lon)]].reset_index(drop=True)
-    recs = []
-    for i in range(0, len(G), 25):
-        b = G.iloc[i:i + 25]
-        for (_, p), j in zip(b.iterrows(), fetch(b.lat.values, b.lon.values)):
-            d = daily_feats(hourly_frame(j))
+    return G[[poly.contains(Point(lo, la)) for la, lo in zip(G.lat, G.lon)]].reset_index(drop=True)
+
+
+def grid_assessment(KP, days, uzb):
+    """Bosim anomaliyasi (31 kunlik o'rtachadan farq) — siyrak 1.5° to'rda, so'ng 0.5° nuqtalarga interpolyatsiya;
+    qolgan komplekslar — 0.5° to'rda faqat prognoz kunlari bo'yicha. Open-Meteo yuklamasi oldingidan bir necha barobar kam."""
+    t_end = time.monotonic() + GRID_BUDGET_S
+    # a) bosim anomaliyasi, siyrak to'r
+    P = _points(uzb, STEP_P, 1.6); pa = []
+    for i in range(0, len(P), BATCH):
+        b = P.iloc[i:i + BATCH]
+        for (_, p), j in zip(b.iterrows(), fetch(b.lat.values, b.lon.values, past_days=31, hourly="surface_pressure", deadline=t_end)):
+            W = pd.DataFrame(j["hourly"]); W["time"] = pd.to_datetime(W["time"])
+            bos = W.set_index("time").surface_pressure.resample("D").mean()
+            an = bos - bos.shift(1).rolling(31, min_periods=20).mean()
+            for day in days:
+                if day in an.index and np.isfinite(an.loc[day]): pa.append((p.lat, p.lon, day, float(an.loc[day])))
+        time.sleep(PAUSE)
+    PA = pd.DataFrame(pa, columns=["lat", "lon", "kun", "bosim_anom"])
+    print(f"  Bosim anomaliyasi: {P.shape[0]} nuqta", flush=True)
+    # b) zich to'r, faqat prognoz kunlari
+    G = _points(uzb, STEP, 0.6); recs = []
+    for i in range(0, len(G), BATCH):
+        b = G.iloc[i:i + BATCH]
+        for (_, p), j in zip(b.iterrows(), fetch(b.lat.values, b.lon.values, past_days=0, deadline=t_end)):
+            W = hourly_frame(j)
+            d = pd.DataFrame({"shamol": W.wind_speed_10m.resample("D").mean(),
+                              "aral_qatlam": W.boundary_layer_height.resample("D").mean(),
+                              "barq_tong": W.barq[(W.index.hour >= 3) & (W.index.hour <= 9)].resample("D").max()})
             for day in days:
                 if day not in d.index or d.loc[day].isna().any(): continue
-                r = d.loc[day]
-                recs.append(dict(lat=p.lat, lon=p.lon, kun=day, elev=float(j.get("elevation", 0)), k=sum(flags(r, KP)),
-                                 **{c: float(r[c]) for c in ["shamol", "aral_qatlam", "barq_tong", "bosim_anom"]}))
-        time.sleep(2)
-    return pd.DataFrame(recs)
+                recs.append(dict(lat=p.lat, lon=p.lon, kun=day, elev=float(j.get("elevation", 0)),
+                                 **{c: float(d.loc[day, c]) for c in ["shamol", "aral_qatlam", "barq_tong"]}))
+        print(f"  Zich to'r: {min(i + BATCH, len(G))}/{len(G)}", flush=True)
+        time.sleep(PAUSE)
+    R = pd.DataFrame(recs)
+    parts = []
+    for day, g in R.groupby("kun"):
+        a = PA[PA.kun == day]
+        if len(a) < 4: continue
+        xy = np.c_[a.lon, a.lat]; q = (g.lon.values, g.lat.values)
+        v = griddata(xy, a.bosim_anom.values, q, method="linear")
+        v = np.where(np.isnan(v), griddata(xy, a.bosim_anom.values, q, method="nearest"), v)
+        parts.append(g.assign(bosim_anom=v))
+    R = pd.concat(parts, ignore_index=True)
+    R["k"] = [sum(flags(r, KP)) for r in R.itertuples()]
+    return R
 
 
 def _geom_patch(geom, **kw):
@@ -134,7 +173,7 @@ def draw_map(R, days, KP, adm1, uzb, outside, issued):
     geom = uzb.geometry.iloc[0]
     lon_f = np.arange(55.9, 73.3 + 1e-9, FINE); lat_f = np.arange(37.0, 45.7 + 1e-9, FINE)
     X, Y = np.meshgrid(lon_f, lat_f)
-    fig, axs = plt.subplots(1, len(days), figsize=(8.2 * len(days), 5.6))
+    fig, axs = plt.subplots(1, len(days), figsize=((8.2 if len(days) < 3 else 6.6) * len(days), 5.6))
     axs = np.atleast_1d(axs)
     for ax, day in zip(axs, days):
         g = R[R.kun == day]
@@ -235,7 +274,7 @@ def make_all(sb, MODEL, today, now, pm_prev, rows, prob, daraja):
     adm1 = gpd.read_file(HERE / "geo" / "uzb_adm1.geojson").to_crs(4326); uzb = adm1.dissolve()
     nb = gpd.read_file(HERE / "geo" / "neighbors.geojson").to_crs(4326)
     outside = gpd.GeoDataFrame(geometry=nb.geometry.difference(uzb.geometry.iloc[0]), crs=4326)
-    days = [today + pd.Timedelta(days=1), today + pd.Timedelta(days=2)]
+    days = [today + pd.Timedelta(days=k) for k in (1, 2, 3)]
     by_day = {pd.Timestamp(r["target_date"]): r for r in rows}
     issued = f"{pd.Timestamp(now):%d.%m.%Y %H:%M}"
 
@@ -272,15 +311,18 @@ def make_all(sb, MODEL, today, now, pm_prev, rows, prob, daraja):
         st.upload(f"nmsh/latest/{nm}.png", data, opts)
         st.upload(f"nmsh/arxiv/{stamp}_{nm}.png", data, opts)
     put("panel", draw_panel(W, now_h, info, pf, ob, issued)); print("Panel yuklandi")
-    kat = {}
+    jopts = {"content-type": "application/json", "cache-control": "300", "upsert": "true"}
+    kat, karta_ok = {}, False
     try:
         R = grid_assessment(KP, days, uzb)
-        put("karta", draw_map(R, days, KP, adm1, uzb, outside, issued)); print("Karta yuklandi")
+        put("karta", draw_map(R, days, KP, adm1, uzb, outside, issued)); print("Karta yuklandi", flush=True)
         kat = {str(d.date()): int((R[R.kun == d].k >= KP["k"]).sum()) for d in days}
+        karta_ok = True
+        st.upload("nmsh/latest/karta_meta.json", json.dumps(dict(issue_date=stamp, yaratildi=issued)).encode("utf-8"), jopts)
     except Exception as e:
-        print("Karta xatosi:", repr(e))
-    meta = dict(issue_date=stamp, yaratildi=str(pd.Timestamp(now)), model=MODEL["versiya"],
+        print("Karta xatosi:", repr(e), flush=True)
+    meta = dict(issue_date=stamp, yaratildi=str(pd.Timestamp(now)), model=MODEL["versiya"], karta_ok=karta_ok,
                 kunlar={str(k.date()): v["daraja"] for k, v in info.items() if v["daraja"]}, nmsh_kataklar=kat)
-    st.upload("nmsh/latest/meta.json", json.dumps(meta, ensure_ascii=False).encode("utf-8"),
-              {"content-type": "application/json", "cache-control": "300", "upsert": "true"})
-    print("Grafika yuklandi:", meta)
+    st.upload("nmsh/latest/meta.json", json.dumps(meta, ensure_ascii=False).encode("utf-8"), jopts)
+    print("Grafika yuklandi:", meta, flush=True)
+    return karta_ok
