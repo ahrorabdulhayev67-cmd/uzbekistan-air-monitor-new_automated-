@@ -26,7 +26,11 @@
     #turg-card table{border-collapse:collapse;width:100%;font-size:13px}
     #turg-card th,#turg-card td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
     #turg-card th:first-child,#turg-card td:first-child{text-align:left}
-    #turg-card .tg-old{color:#b45309;font-size:13px;margin:6px 0 0}`;
+    #turg-card .tg-old{color:#b45309;font-size:13px;margin:6px 0 0}
+    #turg-card .tg-dl{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+    #turg-card .tg-dl a{font:600 13px Inter,sans-serif;padding:7px 14px;border-radius:8px;border:1px solid var(--line);
+      color:inherit;text-decoration:none}
+    #turg-card .tg-dl a:hover{background:rgba(0,0,0,.04)}`;
   document.head.appendChild(st);
 
   const card = document.createElement("section");
@@ -38,13 +42,31 @@
     </div></div>
     <div class="tg-tabs" id="tg-tabs"></div>
     <div class="tg-view" id="tg-view">Yuklanmoqda…</div>
+    <div class="tg-dl" id="tg-dl"></div>
     <div class="tg-matn" id="tg-matn"></div>
     <div class="tg-ver" id="tg-ver"></div>`;
   const anchor = document.getElementById("nmsh-card") || document.getElementById("explain-card");
   if (anchor) anchor.after(card); else (document.querySelector("main") || document.body).appendChild(card);
 
-  let ver = "";
+  let ver = "", meta = null;
+  // Supabase storage: ?download=nom — fayl brauzerda ochilmay, yuklab olinadi (boshqa domendan ham ishlaydi)
+  const dl = (fayl, nom) => `${PUB}/${fayl}?download=${encodeURIComponent(nom)}`;
+  function ochish(e) {                                   // Telegram mini ilovasida yuklash tashqi brauzer orqali
+    const w = window.Telegram && Telegram.WebApp;
+    if (w && w.initData) { e.preventDefault(); w.openLink(e.currentTarget.href); }
+  }
+  function yuklash(kind, i) {
+    if (!meta) return;
+    const box = document.getElementById("tg-dl"), d = meta.kunlar, oraliq = `${d[0]}_${d[d.length - 1]}`;
+    const k = [];
+    if (kind === "k") k.push([`karta_${i}.png`, `meteo_sharoit_${d[i - 1]}.png`, `${dlab(d[i - 1])} kartasi (PNG)`]);
+    if (meta.animatsiya) k.push(["animatsiya.mp4", `meteo_sharoit_${oraliq}.mp4`, "Animatsiya (MP4)"]);
+    box.innerHTML = `<span class="muted small" style="align-self:center">Yuklab olish:</span>` +
+      k.map(([f, n, t]) => `<a href="${dl(f, n)}" download="${esc(n)}">${esc(t)}</a>`).join("");
+    for (const a of box.querySelectorAll("a")) a.onclick = ochish;
+  }
   function show(kind, i) {
+    yuklash(kind, i);
     const v = document.getElementById("tg-view");
     for (const b of document.querySelectorAll("#tg-tabs button")) b.classList.toggle("on", b.dataset.k === `${kind}${i ?? ""}`);
     if (kind === "a") {
@@ -89,6 +111,7 @@
   async function load() {
     try {
       const m = await fetch(`${PUB}/meta.json?t=${Date.now()}`).then((r) => (r.ok ? r.json() : null));
+      meta = m;
       if (!m) { document.getElementById("tg-view").textContent = "Prognoz hali tayyor emas."; return; }
       ver = m.issue_date + m.yaratildi;
       document.getElementById("tg-sub").textContent = `O'zbekiston · baho: ${dlab(m.issue_date)}, ${m.yaratildi.slice(11, 16)}`;
